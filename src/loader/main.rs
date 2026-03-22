@@ -1,11 +1,48 @@
-// enable asm to jump to the entry point of the program
-#![feature(asm)]
-
 mod load_elf;
 mod parse_elf;
 mod stack_setup;
 
+use core::arch::asm;
+use x86_64::{VirtAddr, registers::segmentation::{FS, GS, Segment64}};
+use log::{trace, debug, info, warn, error};
+
+#[repr(C)]
+struct Store {
+    do_log_addr: u64,
+    old_fs: u64,
+}
+
+static mut STORE: Store = Store {
+    do_log_addr: 0,
+    old_fs: 0,
+};
+
+extern "C" fn do_log() {
+    unsafe { FS::write_base(VirtAddr::new_unsafe(STORE.old_fs)) };
+
+    trace!("do_log Rust function called: trace");
+    debug!("do_log Rust function called: debug");
+    info!("do_log Rust function called: info");
+    warn!("do_log Rust function called: warn");
+    error!("do_log Rust function called: error");
+
+    std::process::exit(12);
+}
+
 fn main() {
+    pretty_env_logger::init();
+    debug!("Started test program");
+
+    // Store do_log addr
+    unsafe { STORE.do_log_addr = do_log as extern "C" fn() -> () as u64 };
+    debug!("Put address of do_log Rust function into STORE");
+
+    // Store current FS.BASE
+    unsafe { STORE.old_fs = FS::read_base().as_ptr::<u8>() as u64 };
+    debug!("Put current FS.BASE value into STORE");
+
+    unsafe { GS::write_base(VirtAddr::new_unsafe(&raw mut STORE as u64)) };
+    debug!("Put address of static STORE variable into GS.BASE");
 
     // ensure that there is at least one argument to this program, it is the program that should be loaded
     let args: Vec<String> = std::env::args().collect();
@@ -42,7 +79,7 @@ fn main() {
     unsafe {
         asm!("
             mov rsp, rax
-            push rbx
+            push r11
 
             xor rax, rax
             xor rbx, rbx
@@ -62,9 +99,7 @@ fn main() {
             ret
             ",
             in("rax") rsp,
-            in("rbx") entry_point
+            in("r11") entry_point
         );
     }
-
-
 }
